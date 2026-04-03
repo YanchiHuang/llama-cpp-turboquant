@@ -1,0 +1,50 @@
+ARG CUDA_DEVEL_IMAGE=nvidia/cuda:13.0.0-devel-ubuntu24.04
+ARG LLAMA_CPP_SERVER_BASE=ghcr.io/ggml-org/llama.cpp:server-cuda13
+ARG LLAMA_CPP_REPO=https://github.com/TheTom/llama-cpp-turboquant.git
+ARG LLAMA_CPP_REF=feature/turboquant-kv-cache
+ARG CUDA_ARCHITECTURES=89
+
+FROM ${CUDA_DEVEL_IMAGE} AS cuda-builder
+ARG LLAMA_CPP_REPO
+ARG LLAMA_CPP_REF
+ARG CUDA_ARCHITECTURES
+ENV DEBIAN_FRONTEND=noninteractive
+ENV CUDA_STUBS=/usr/local/cuda/targets/x86_64-linux/lib/stubs
+ENV LIBRARY_PATH=${CUDA_STUBS}:${LIBRARY_PATH}
+ENV LD_LIBRARY_PATH=${CUDA_STUBS}:${LD_LIBRARY_PATH}
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    cmake \
+    git \
+    libcurl4-openssl-dev \
+    ninja-build \
+    && rm -rf /var/lib/apt/lists/*
+RUN if [ -f "${CUDA_STUBS}/libcuda.so" ] && [ ! -e "${CUDA_STUBS}/libcuda.so.1" ]; then \
+        ln -s "${CUDA_STUBS}/libcuda.so" "${CUDA_STUBS}/libcuda.so.1"; \
+    fi
+WORKDIR /src
+RUN git clone --depth 1 --branch ${LLAMA_CPP_REF} ${LLAMA_CPP_REPO} llama.cpp
+WORKDIR /src/llama.cpp
+RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHITECTURES}
+RUN cmake --build build --target llama-server llama-cli -j
+
+FROM ${LLAMA_CPP_SERVER_BASE} AS cuda-runtime
+ARG LLAMA_CPP_SERVER_BASE
+ENV DEBIAN_FRONTEND=noninteractive
+ENV LD_LIBRARY_PATH=/app:${LD_LIBRARY_PATH}
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    libgomp1 \
+    tini \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /srv
+COPY --from=cuda-builder /src/llama.cpp/build/bin/llama-server /app/llama-server
+COPY --from=cuda-builder /src/llama.cpp/build/bin/llama-cli /app/llama-cli
+COPY --from=cuda-builder /src/llama.cpp/build/bin/lib*.so* /app/
+COPY docker/llama-entrypoint.sh /usr/local/bin/llama-entrypoint.sh
+RUN chmod +x /usr/local/bin/llama-entrypoint.sh
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/llama-entrypoint.sh"]

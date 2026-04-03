@@ -1,0 +1,42 @@
+name: turboquant-llama
+
+x-llama-common: &llama-common
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.llama
+    target: cuda-runtime
+  environment:
+    MODEL_PATH: ${MODEL_PATH:-/models/model.gguf}
+    MODEL_ALIAS: ${MODEL_ALIAS:-turboquant}
+    HOST: 0.0.0.0
+    PORT: 8080
+    CACHE_TYPE_K: ${CACHE_TYPE_K:-q8_0}
+    CACHE_TYPE_V: ${CACHE_TYPE_V:-turbo4}
+    CONTEXT_SIZE: ${CONTEXT_SIZE:-8192}
+    GPU_LAYERS: ${GPU_LAYERS:--1}
+    PARALLEL: ${PARALLEL:-1}
+    FLASH_ATTN: ${FLASH_ATTN:-on}
+    METRICS: ${METRICS:-1}
+    JINJA: ${JINJA:-1}
+    NO_WARMUP: ${NO_WARMUP:-1}
+    EXTRA_ARGS: ${EXTRA_ARGS:-}
+  ports:
+    - "${HOST_PORT:-8080}:8080"
+  volumes:
+    - ${MODEL_DIR:-./models}:/models:ro
+  restart: unless-stopped
+
+services:
+  llama-server-cuda:
+    <<: *llama-common
+    container_name: llamacpp
+    image: turboquant-llama:cuda13
+    gpus: all
+    networks:
+      - default
+      - shared-llm
+
+networks:
+  shared-llm:
+    name: shared-llm
+    external: true
